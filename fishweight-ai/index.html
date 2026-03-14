@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="FishWeight AI — Upload a fish photo to identify species, estimate measurements, predict weight, and get a health & diet assessment." />
+  <title>🐟 FishWeight AI</title>
+  <link rel="stylesheet" href="src/styles/main.css" />
+</head>
+<body>
+
+<div class="app">
+
+  <!-- Header -->
+  <header class="header">
+    <h1>🐟 Fish<span>Weight</span> AI</h1>
+    <p>Upload a fish photo — AI identifies species, estimates all measurements, predicts weight &amp; recommends a diet plan</p>
+  </header>
+
+  <!-- Pipeline Indicator -->
+  <nav class="pipeline" id="pipeline" aria-label="Analysis pipeline steps">
+    <span class="pipeline-step" id="step-1">📷 Upload</span>
+    <span class="pipeline-arrow">→</span>
+    <span class="pipeline-step" id="step-2">🔍 Species ID</span>
+    <span class="pipeline-arrow">→</span>
+    <span class="pipeline-step" id="step-3">📐 Measurements</span>
+    <span class="pipeline-arrow">→</span>
+    <span class="pipeline-step" id="step-4">⚖️ Weight</span>
+    <span class="pipeline-arrow">→</span>
+    <span class="pipeline-step" id="step-5">❤️ Health &amp; Diet</span>
+  </nav>
+
+  <!-- Setup Section: API Key + Upload -->
+  <section id="setup-section">
+
+    <!-- API Key Card -->
+    <div class="card">
+      <label class="form-label" for="api-key">Anthropic API Key</label>
+      <input
+        class="form-input"
+        type="password"
+        id="api-key"
+        placeholder="sk-ant-api03-..."
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <p class="form-hint">
+        Get your key at
+        <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">
+          console.anthropic.com
+        </a>.
+        Your key is used only in this browser session — never stored or sent anywhere except Anthropic's API.
+      </p>
+    </div>
+
+    <!-- Upload Zone -->
+    <div class="upload-zone" id="drop-zone" role="button" aria-label="Upload fish image">
+      <span class="upload-icon">📷</span>
+      <h3>Drop a fish photo here or click to browse</h3>
+      <p>JPG / PNG / WEBP · Side-on view works best · Max 4MB</p>
+      <input
+        type="file"
+        id="file-input"
+        accept="image/jpeg,image/png,image/webp"
+        aria-label="Select fish image file"
+      />
+    </div>
+
+    <!-- Image Preview -->
+    <div id="preview-wrap">
+      <img id="preview-img" src="" alt="Selected fish image preview" />
+      <p class="file-info" id="file-info"></p>
+    </div>
+
+    <!-- Analyze Button -->
+    <button class="btn-primary" id="analyze-btn" disabled>
+      Analyze Fish →
+    </button>
+
+  </section>
+
+  <!-- Loading Section -->
+  <section id="loading-section" style="display:none" aria-live="polite" aria-busy="true">
+    <div class="card">
+      <div class="spinner">
+        <div class="dots" role="status">
+          <div class="dot"></div>
+          <div class="dot"></div>
+          <div class="dot"></div>
+        </div>
+        <p class="spinner-text" id="spinner-text">Sending image to Claude Vision...</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Error Section -->
+  <section id="error-section" style="display:none" aria-live="assertive">
+    <div class="error-box" id="error-message"></div>
+    <div class="debug-log" id="debug-log"></div>
+    <button class="btn-secondary" id="error-reset-btn">← Try Again</button>
+  </section>
+
+  <!-- Results Section -->
+  <section id="results-section" style="display:none" aria-live="polite"></section>
+
+</div>
+
+<!-- Main Application Script (ES Module) -->
+<script type="module">
+  import { setStep, resetSteps } from './src/components/pipeline.js';
+  import { initUploader, resetUploader } from './src/components/uploader.js';
+  import { analyzeFishImage } from './src/utils/api.js';
+  import { renderResults } from './src/components/results.js';
+
+  // ── State ──────────────────────────────────────────────
+  let currentBase64  = null;
+  let currentMime    = null;
+
+  // ── Element references ─────────────────────────────────
+  const setupSection   = document.getElementById('setup-section');
+  const loadingSection = document.getElementById('loading-section');
+  const errorSection   = document.getElementById('error-section');
+  const resultsSection = document.getElementById('results-section');
+  const spinnerText    = document.getElementById('spinner-text');
+  const errorMessage   = document.getElementById('error-message');
+  const debugLog       = document.getElementById('debug-log');
+  const analyzeBtn     = document.getElementById('analyze-btn');
+  const apiKeyInput    = document.getElementById('api-key');
+
+  // ── Uploader ───────────────────────────────────────────
+  initUploader({
+    dropZone:   document.getElementById('drop-zone'),
+    fileInput:  document.getElementById('file-input'),
+    previewImg: document.getElementById('preview-img'),
+    previewWrap:document.getElementById('preview-wrap'),
+    fileInfo:   document.getElementById('file-info'),
+    analyzeBtn,
+    onFileReady(base64, mimeType) {
+      currentBase64 = base64;
+      currentMime   = mimeType;
+      setStep(1);
+    },
+    onError: showError,
+  });
+
+  // ── Analyze Button ─────────────────────────────────────
+  analyzeBtn.addEventListener('click', runAnalysis);
+
+  // ── Error reset ────────────────────────────────────────
+  document.getElementById('error-reset-btn').addEventListener('click', resetApp);
+
+  // ── Loading messages ───────────────────────────────────
+  const LOADING_MESSAGES = [
+    'Sending image to Claude Vision...',
+    'Identifying fish species...',
+    'Estimating morphological measurements...',
+    'Running regression weight model...',
+    'Building health & diet plan...',
+  ];
+
+  // ── Main analysis flow ─────────────────────────────────
+  async function runAnalysis() {
+    const apiKey = apiKeyInput.value.trim();
+
+    if (!apiKey) {
+      showError('Please enter your Anthropic API key.');
+      return;
+    }
+    if (!apiKey.startsWith('sk-')) {
+      showError('API key should start with "sk-ant-". Get yours from console.anthropic.com.');
+      return;
+    }
+    if (!currentBase64) {
+      showError('Please upload a fish image first.');
+      return;
+    }
+
+    // Show loading state
+    showSection('loading');
+    setStep(2);
+
+    let msgIndex = 0;
+    const ticker = setInterval(() => {
+      msgIndex = (msgIndex + 1) % LOADING_MESSAGES.length;
+      spinnerText.textContent = LOADING_MESSAGES[msgIndex];
+      setStep(Math.min(msgIndex + 2, 5));
+    }, 2200);
+
+    try {
+      const data = await analyzeFishImage(apiKey, currentBase64, currentMime);
+
+      clearInterval(ticker);
+      setStep(5);
+
+      // Validate response
+      if (!data || data.top_species === 'Unknown' || !data.measurements) {
+        showError(
+          'No fish detected in the image. Please upload a clear, side-view photo of a fish ' +
+          'against a contrasting background.'
+        );
+        return;
+      }
+
+      // Render results
+      showSection('results');
+      renderResults(resultsSection, data);
+
+      // Wire up reset button in results
+      document.getElementById('reset-btn').addEventListener('click', resetApp);
+
+    } catch (err) {
+      clearInterval(ticker);
+      showError(err.message || 'An unexpected error occurred.');
+      log('Error: ' + err.message);
+    }
+  }
+
+  // ── Helpers ────────────────────────────────────────────
+
+  function showSection(name) {
+    setupSection.style.display   = name === 'setup'   ? 'block' : 'none';
+    loadingSection.style.display = name === 'loading' ? 'block' : 'none';
+    errorSection.style.display   = name === 'error'   ? 'block' : 'none';
+    resultsSection.style.display = name === 'results' ? 'block' : 'none';
+  }
+
+  function showError(message) {
+    errorMessage.innerHTML = `<strong>Error:</strong> ${message.replace(/\n/g, '<br>')}`;
+    showSection('error');
+  }
+
+  function log(message) {
+    debugLog.style.display = 'block';
+    debugLog.textContent  += `[${new Date().toLocaleTimeString()}] ${message}\n`;
+    debugLog.scrollTop     = debugLog.scrollHeight;
+  }
+
+  function resetApp() {
+    currentBase64 = null;
+    currentMime   = null;
+
+    resetUploader({
+      fileInput:   document.getElementById('file-input'),
+      previewImg:  document.getElementById('preview-img'),
+      previewWrap: document.getElementById('preview-wrap'),
+      fileInfo:    document.getElementById('file-info'),
+      analyzeBtn,
+    });
+
+    resultsSection.innerHTML  = '';
+    debugLog.textContent      = '';
+    debugLog.style.display    = 'none';
+    spinnerText.textContent   = LOADING_MESSAGES[0];
+
+    resetSteps();
+    showSection('setup');
+  }
+</script>
+
+</body>
+</html>
